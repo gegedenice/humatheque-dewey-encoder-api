@@ -7,7 +7,7 @@ avec un encodeur affiné,
 l'index FAISS sont stockés sur le disque de l'hôte.
 
 C'est l'alternative interchangeable à
-[humatheque-classification-api](https://dewey-classifier.smartbiblia.fr/docs)
+[humatheque-dewey-classifier-api](https://github.com/gegedenice/humatheque-dewey-classifier-api) déployé sur [humatheque-classifier-api](https://dewey-classifier.smartbiblia.fr/docs) 
 (similarité d'embeddings + reranking) : **même endpoint `/classify`, mêmes champs de
 requête, même structure de réponse**. Seules les valeurs de `method` diffèrent.
 

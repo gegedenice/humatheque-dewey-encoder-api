@@ -7,7 +7,7 @@ fine-tuned encoder,
 index live on the host's disk.
 
 It is the drop-in alternative to
-[humatheque-classification-api](https://dewey-classifier.smartbiblia.fr/docs)
+[humatheque-dewey-classifier-api](https://github.com/gegedenice/humatheque-dewey-classifier-api) deployed on [humatheque-classifier-api](https://dewey-classifier.smartbiblia.fr/docs) 
 (embedding similarity + reranking): **same `/classify` endpoint, same request fields,
 same response structure**. Only the values of `method` differ.
 
