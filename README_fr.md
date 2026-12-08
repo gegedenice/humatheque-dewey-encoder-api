@@ -7,7 +7,7 @@ avec un encodeur affiné,
 l'index FAISS sont stockés sur le disque de l'hôte.
 
 C'est l'alternative interchangeable à
-[humatheque-dewey-classifier-api](https://github.com/gegedenice/humatheque-dewey-classifier-api) déployé sur [humatheque-classifier-api](https://dewey-classifier.smartbiblia.fr/docs) 
+[humatheque-classification-api](https://dewey-classifier.smartbiblia.fr/docs)
 (similarité d'embeddings + reranking) : **même endpoint `/classify`, mêmes champs de
 requête, même structure de réponse**. Seules les valeurs de `method` diffèrent.
 
@@ -20,6 +20,7 @@ embedding de la thèse ; `method` choisit lequel classe les résultats :
 |---|---|---|
 | `head` (défaut) | La tête de classification du modèle (sigmoïde, multi-label) | Probabilité de la classe, 0–1. Scores indépendants, leur somme n'est pas 1 |
 | `knn` | Les 10 thèses d'entraînement les plus proches (recherche FAISS exacte sur 411 987 thèses, cosinus) votent, pondérées par leur similarité | Part du vote, 0–1. La somme des parts vaut 1 |
+| `hybrid` | `head`, mais quand son meilleur score est sous `HYBRID_MIN_SCORE` (0,5), c'est le vote `knn` qui décide | Comme `head` ou `knn` ; `decided_by` indique lequel. `neighbors` est toujours renvoyé comme second avis |
 
 Résultats sur le jeu de test (fiche du modèle) : tête accuracy 0,815 / macro-F1 0,489 ;
 k-NN accuracy 0,815 / macro-F1 0,494. Les deux méthodes sont quasi à parité, le k-NN est un peu meilleur sur les
@@ -65,15 +66,16 @@ L'entrée est tronquée à 384 tokens, comme à l'entraînement.
 | `threshold` | non | Score minimal (0–1), défaut `0.0` |
 | `classification_type` | non | `multi-label` (jusqu'à `top_k`) ou `single-label` (la meilleure) |
 | `top_k` | non | Nombre max. de classes par texte, défaut `CLASSIFICATION_TOP_K` (5) |
-| `method` | non | `head` ou `knn`, défaut `CLASSIFICATION_METHOD` |
+| `method` | non | `head`, `knn` ou `hybrid`, défaut `CLASSIFICATION_METHOD` |
 
-Réponse (`knn` ; `neighbors` est absent avec `head`). Les champs `ood`,
-`max_centroid_sim` et `neighbors` s'ajoutent à la structure de l'ancienne API ; un client qui
+Réponse (`knn` ; `neighbors` est absent avec `head` ; `hybrid` ajoute
+`"decided_by": "head" | "knn"`). Les champs `ood`, `max_centroid_sim`, `neighbors` et
+`decided_by` s'ajoutent à la structure de l'ancienne API ; un client qui
 les ignore voit la même réponse qu'avant :
 
 ```jsonc
 {
-  "source": "lfm2_knn_classification",          // "lfm2_head_classification" pour head
+  "source": "lfm2_knn_classification",          // ou lfm2_head_/lfm2_hybrid_classification
   "method": "knn",
   "model": "Geraldine/dewey-classifier-lfm2-5-encoder-350m + FAISS k-NN (k=10)",
   "classification_type": "multi-label",
@@ -139,7 +141,7 @@ FAISS renvoie des numéros de ligne ; le service les convertit en classes grâce
 colonne `label_id` des fichiers parquet, lus dans l'ordre des noms au démarrage (quelques Mo de RAM).
 L'index et les fichiers parquet doivent provenir de la même révision du dataset ; le
 service refuse de démarrer si leurs nombres de lignes diffèrent. Sans `embeddings/`, il
-fonctionne en mode tête seule et `method=knn` renvoie 503.
+fonctionne en mode tête seule et `method=knn` et `method=hybrid` renvoient 503.
 
 Pour mettre à jour après une nouvelle version du modèle ou de l'index, relancer les mêmes
 commandes `hf download` (seuls les fichiers modifiés sont récupérés), puis redémarrer
@@ -152,7 +154,8 @@ le conteneur.
 | `PORT` | `8000` | Port HTTP |
 | `CLASSIFICATION_API_KEY` | vide | Clé d'API optionnelle (`API_KEY` aussi accepté) |
 | `ASSETS_DIR` | `models` (`/models` dans l'image) | Répertoire contenant l'arborescence ci-dessus |
-| `CLASSIFICATION_METHOD` | `head` | Méthode par défaut (`head` ou `knn`) |
+| `CLASSIFICATION_METHOD` | `head` | Méthode par défaut (`head`, `knn` ou `hybrid`) |
+| `HYBRID_MIN_SCORE` | `0.5` | `hybrid` : meilleur score de la tête sous lequel le vote k-NN décide |
 | `CLASSIFICATION_TOP_K` | `5` | Nombre max. de classes par défaut |
 | `CLASSIFICATION_THRESHOLD` | `0.0` | Score minimal par défaut |
 | `CLASSIFICATION_TYPE` | `multi-label` | Type de classification par défaut |

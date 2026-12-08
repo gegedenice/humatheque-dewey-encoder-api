@@ -8,6 +8,8 @@ mean-pool, linear head over 98 Dewey classes, trained multi-label on
 - `knn`:  the L2-normalised pooled vector, searched in the prebuilt exact FAISS
           index of the 411,987 training theses; the 10 nearest neighbours vote,
           weighted by cosine.
+- `hybrid`: `head`, except for texts whose best head score is below
+          HYBRID_MIN_SCORE, which fall back to the `knn` vote.
 
 The pooled vector also feeds an out-of-distribution check (max cosine to the
 per-class centroids). The response has the same structure as the embedding-similarity
@@ -48,6 +50,8 @@ KNN_K = int(os.getenv("KNN_K", "10"))
 # Max centroid cosine below which a text is flagged out-of-distribution (model card:
 # in-distribution p10 is 0.865).
 OOD_THRESHOLD = float(os.getenv("OOD_THRESHOLD", "0.86"))
+# `hybrid`: best head probability below which the k-NN vote decides instead.
+HYBRID_MIN_SCORE = float(os.getenv("HYBRID_MIN_SCORE", "0.5"))
 TORCH_THREADS = int(os.getenv("TORCH_THREADS", "0"))  # 0 = torch default
 
 DEFAULT_TOP_K = int(os.getenv("CLASSIFICATION_TOP_K", "5"))
@@ -56,7 +60,11 @@ DEFAULT_CLASSIFICATION_TYPE = os.getenv("CLASSIFICATION_TYPE", "multi-label")
 DEFAULT_METHOD = os.getenv("CLASSIFICATION_METHOD", "head").lower()
 API_KEY = os.getenv("CLASSIFICATION_API_KEY", os.getenv("API_KEY", ""))
 
-SOURCES = {"head": "lfm2_head_classification", "knn": "lfm2_knn_classification"}
+SOURCES = {
+    "head": "lfm2_head_classification",
+    "knn": "lfm2_knn_classification",
+    "hybrid": "lfm2_hybrid_classification",
+}
 
 
 # --- schemas -----------------------------------------------------------------
@@ -71,7 +79,10 @@ class LabelScore(BaseModel):
     label: str = Field(..., description="Authoritative Dewey discipline label.")
     score: float = Field(
         ...,
-        description="`head`: sigmoid probability of the class. `knn`: cosine-weighted share of the neighbours' vote.",
+        description=(
+            "`head`: sigmoid probability of the class. `knn`: cosine-weighted share of the neighbours' vote. "
+            "`hybrid`: either one, see `decided_by`."
+        ),
     )
 
 
@@ -86,7 +97,10 @@ class TextClassification(BaseModel):
     classes: list[LabelScore]
     ood: bool | None = Field(None, description="True when the text is unlike the training theses: review it.")
     max_centroid_sim: float | None = Field(None, description="Highest cosine to a class centroid (OOD signal).")
-    neighbors: list[Neighbor] | None = Field(None, description="`knn` only: the nearest training theses.")
+    neighbors: list[Neighbor] | None = Field(None, description="`knn`/`hybrid`: the nearest training theses.")
+    decided_by: Literal["head", "knn"] | None = Field(
+        None, description="`hybrid` only: `knn` when the best head score was below HYBRID_MIN_SCORE."
+    )
 
 
 class ClassifyRequest(BaseModel):
@@ -108,9 +122,12 @@ class ClassifyRequest(BaseModel):
         description="`multi-label` returns up to top_k classes; `single-label` returns the best one.",
     )
     top_k: int | None = Field(None, ge=1, description="Cap on returned classes per text (default from env).")
-    method: Literal["head", "knn"] = Field(
+    method: Literal["head", "knn", "hybrid"] = Field(
         DEFAULT_METHOD,
-        description="`head`: the model's classification head. `knn`: vote of the nearest training theses.",
+        description=(
+            "`head`: the model's classification head. `knn`: vote of the nearest training theses. "
+            "`hybrid`: head, falling back to knn when the best head score is below HYBRID_MIN_SCORE."
+        ),
     )
 
 
@@ -237,29 +254,32 @@ class Engine:
             allowed = {c for c in payload.codes if c in self.code_to_id}
             if not allowed:
                 raise HTTPException(status_code=400, detail="No known Dewey codes provided.")
-        if payload.method == "knn" and self.index is None:
+        use_knn = payload.method in ("knn", "hybrid")
+        if use_knn and self.index is None:
             raise HTTPException(status_code=503, detail="k-NN index not installed in ASSETS_DIR/embeddings.")
 
         top_k = 1 if payload.classification_type == "single-label" else (payload.top_k or DEFAULT_TOP_K)
 
         with self.lock:
             probs, vecs = self.encode(texts)
-            if payload.method == "knn":
+            if use_knn:
                 sims, rows = self.neighbors(vecs, allowed)
         max_cent = (vecs @ self.centroids.T).max(axis=1)
 
         results = []
         for i, text in enumerate(texts):
-            neighbors = None
-            if payload.method == "head":
-                scores = {c: float(p) for c, p in zip(self.codes, probs[i]) if allowed is None or c in allowed}
-            else:
+            neighbors = decided_by = None
+            scores = {c: float(p) for c, p in zip(self.codes, probs[i]) if allowed is None or c in allowed}
+            if use_knn:
                 hits = [(int(r), float(s)) for r, s in zip(rows[i], sims[i]) if r >= 0]
                 n_codes = [self.codes[self.row_label_ids[r]] for r, _ in hits]
-                scores = vote(n_codes, [s for _, s in hits])
                 neighbors = [
                     Neighbor(dewey=c, score=round(s, 4), row_index=r) for c, (r, s) in zip(n_codes, hits)
                 ]
+                if payload.method == "hybrid":
+                    decided_by = "head" if max(scores.values()) >= HYBRID_MIN_SCORE else "knn"
+                if decided_by != "head":
+                    scores = vote(n_codes, [s for _, s in hits])
             results.append(
                 TextClassification(
                     text=text,
@@ -267,10 +287,15 @@ class Engine:
                     ood=bool(max_cent[i] < OOD_THRESHOLD),
                     max_centroid_sim=round(float(max_cent[i]), 4),
                     neighbors=neighbors,
+                    decided_by=decided_by,
                 )
             )
 
-        model_name = MODEL_ID if payload.method == "head" else f"{MODEL_ID} + FAISS k-NN (k={KNN_K})"
+        model_name = {
+            "head": MODEL_ID,
+            "knn": f"{MODEL_ID} + FAISS k-NN (k={KNN_K})",
+            "hybrid": f"{MODEL_ID} head, FAISS k-NN (k={KNN_K}) below {HYBRID_MIN_SCORE}",
+        }[payload.method]
         return {
             "source": SOURCES[payload.method],
             "method": payload.method,
@@ -296,7 +321,8 @@ app = FastAPI(
     description=(
         "Dewey classification of French theses with the fine-tuned encoder "
         f"[{MODEL_ID}](https://huggingface.co/{MODEL_ID}): its classification head "
-        "(`method=head`) or a k-NN vote over the training theses (`method=knn`). Returns "
+        "(`method=head`), a k-NN vote over the training theses (`method=knn`), or the head "
+        "with a k-NN fallback when it is unsure (`method=hybrid`). Returns "
         "`dewey` + `label` + `score` per class, plus an out-of-distribution flag."
     ),
 )

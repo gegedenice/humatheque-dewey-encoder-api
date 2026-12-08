@@ -7,7 +7,7 @@ fine-tuned encoder,
 index live on the host's disk.
 
 It is the drop-in alternative to
-[humatheque-dewey-classifier-api](https://github.com/gegedenice/humatheque-dewey-classifier-api) deployed on [humatheque-classifier-api](https://dewey-classifier.smartbiblia.fr/docs) 
+[humatheque-classification-api](https://dewey-classifier.smartbiblia.fr/docs)
 (embedding similarity + reranking): **same `/classify` endpoint, same request fields,
 same response structure**. Only the values of `method` differ.
 
@@ -20,6 +20,7 @@ One forward pass of the model gives both a class score vector and a thesis embed
 |---|---|---|
 | `head` (default) | The model's classification head (sigmoid, multi-label) | Probability of the class, 0–1. Scores are independent and do not sum to 1 |
 | `knn` | The 10 nearest training theses (exact FAISS search over 411,987 theses, cosine) vote, weighted by similarity | Share of the vote, 0–1. Shares sum to 1 |
+| `hybrid` | `head`, but when its best score is below `HYBRID_MIN_SCORE` (0.5) the `knn` vote decides instead | As `head` or `knn`; `decided_by` says which. `neighbors` is always returned as a second opinion |
 
 Held-out test results (model card): head accuracy 0.815 / macro-F1 0.489; k-NN
 accuracy 0.815 / macro-F1 0.494. They are near parity: k-NN is slightly better on rare classes.
@@ -65,14 +66,15 @@ Input is truncated to 384 tokens, as in training.
 | `threshold` | no | Minimum score (0–1), default `0.0` |
 | `classification_type` | no | `multi-label` (up to `top_k`) or `single-label` (the best one) |
 | `top_k` | no | Cap on returned classes per text, default `CLASSIFICATION_TOP_K` (5) |
-| `method` | no | `head` or `knn`, default `CLASSIFICATION_METHOD` |
+| `method` | no | `head`, `knn` or `hybrid`, default `CLASSIFICATION_METHOD` |
 
-Response (`knn`; `neighbors` is absent with `head`). The `ood`, `max_centroid_sim` and `neighbors`
+Response (`knn`; `neighbors` is absent with `head`; `hybrid` adds
+`"decided_by": "head" | "knn"`). The `ood`, `max_centroid_sim`, `neighbors` and `decided_by`
 fields are additions to the old API's structure; clients that ignore them see the same response as before:
 
 ```jsonc
 {
-  "source": "lfm2_knn_classification",          // "lfm2_head_classification" for head
+  "source": "lfm2_knn_classification",          // or lfm2_head_/lfm2_hybrid_classification
   "method": "knn",
   "model": "Geraldine/dewey-classifier-lfm2-5-encoder-350m + FAISS k-NN (k=10)",
   "classification_type": "multi-label",
@@ -137,7 +139,7 @@ Resulting layout (the `.cache/` folders written by `hf` are harmless):
 FAISS returns row numbers; the service maps them to classes with the `label_id`
 column of the parquet shards, read in name order at startup (a few MB of RAM). The index and the shards
 must come from the same dataset revision; the service refuses to start if their row counts differ.
-Without `embeddings/`, it runs head-only and `method=knn` returns 503.
+Without `embeddings/`, it runs head-only and `method=knn` and `method=hybrid` return 503.
 
 To update after a new model or index release, rerun the same `hf download` commands
 (they only fetch changed files), then restart the container.
@@ -149,7 +151,8 @@ To update after a new model or index release, rerun the same `hf download` comma
 | `PORT` | `8000` | HTTP port |
 | `CLASSIFICATION_API_KEY` | empty | Optional API key (`API_KEY` also honored) |
 | `ASSETS_DIR` | `models` (`/models` in the image) | Directory holding the layout above |
-| `CLASSIFICATION_METHOD` | `head` | Default method (`head` or `knn`) |
+| `CLASSIFICATION_METHOD` | `head` | Default method (`head`, `knn` or `hybrid`) |
+| `HYBRID_MIN_SCORE` | `0.5` | `hybrid`: best head score below which the k-NN vote decides |
 | `CLASSIFICATION_TOP_K` | `5` | Default cap on returned classes |
 | `CLASSIFICATION_THRESHOLD` | `0.0` | Default minimum score |
 | `CLASSIFICATION_TYPE` | `multi-label` | Default classification type |

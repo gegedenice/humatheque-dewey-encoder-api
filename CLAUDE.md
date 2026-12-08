@@ -4,8 +4,9 @@ Single-file FastAPI service (`app.py`) classifying French theses into 98 Dewey
 classes with `Geraldine/dewey-classifier-lfm2-5-encoder-350m`. Drop-in alternative to
 `../humatheque-classification-api` (embedding similarity, `method=local|albert`):
 **keep the `/classify` request fields and response structure identical** to that
-service; only additive optional fields (`ood`, `max_centroid_sim`, `neighbors`) are allowed.
-Method names here are `head` / `knn` (`local` belongs to the old service).
+service; only additive optional fields (`ood`, `max_centroid_sim`, `neighbors`, `decided_by`) are allowed.
+Method names here are `head` / `knn` / `hybrid` (head, knn vote when the best
+head score < `HYBRID_MIN_SCORE`) (`local` belongs to the old service).
 
 ## Commands
 
