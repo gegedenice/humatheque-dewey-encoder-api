@@ -1,0 +1,11 @@
+# torch: install the CPU wheel first (see Dockerfile), or pip pulls ~2 GB of CUDA libs:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.4
+transformers>=4.57
+faiss-cpu>=1.8
+numpy>=1.26
+pyarrow>=15
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+pydantic>=2.8.0
+python-dotenv>=1.0.1
